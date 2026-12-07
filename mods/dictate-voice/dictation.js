@@ -1,8 +1,12 @@
-import { COPIED_VISIBLE_MS, ERROR_VISIBLE_MS, STORE_KEY_COMMAND, MIN_SPEECH_SECONDS, PASTE_DELAY_MS } from "./config.js";
+import { COPIED_VISIBLE_MS, ERROR_VISIBLE_MS, INSTALL_SECRET_TOOL_COMMAND, STORE_KEY_COMMAND, MIN_SPEECH_SECONDS, PASTE_DELAY_MS } from "./config.js";
 import { clean } from "./clean.js";
 import { CODES, DictationError, guard } from "./errors.js";
 import { EMPTY_LEVELS, PHASE, barHeights, formatClock, messageFor, pushLevel } from "./view-model.js";
 
+const COPYABLE = Object.freeze({
+  [PHASE.GROQ_KEY_MISSING]: STORE_KEY_COMMAND,
+  [PHASE.SECRET_TOOL_MISSING]: INSTALL_SECRET_TOOL_COMMAND,
+});
 const CLOSABLE = new Set([PHASE.ERROR, PHASE.MODEL_MISSING]);
 
 const asDictationError = (error) => (error instanceof DictationError ? error : new DictationError(CODES.TRANSCRIPTION, error));
@@ -83,9 +87,9 @@ export function createDictation({ transcriber, recorder, paste, sleep, closeOver
     }
   }
 
-  async function copyStoreKeyCommand(notify) {
+  async function copyCommand(command, notify) {
     try {
-      await paste.copyText(STORE_KEY_COMMAND);
+      await paste.copyText(command);
     } catch (error) {
       log(`dictate-voice: ${CODES.PASTE}: ${error.message}`);
       closeOverlay();
@@ -102,8 +106,8 @@ export function createDictation({ transcriber, recorder, paste, sleep, closeOver
       if (await recorder.stop()) update({ phase: PHASE.TRANSCRIBING }, notify);
       return;
     }
-    if (state.phase === PHASE.GROQ_KEY_MISSING) {
-      await copyStoreKeyCommand(notify);
+    if (state.phase in COPYABLE) {
+      await copyCommand(COPYABLE[state.phase], notify);
       return;
     }
     if (CLOSABLE.has(state.phase)) closeOverlay();

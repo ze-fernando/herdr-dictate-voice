@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, existsSync, rmSync, statSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, openSync, closeSync, readFileSync, chmodSync, existsSync, rmSync, statSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPaste } from "./clipboard.js";
@@ -46,7 +46,15 @@ case "$1" in
 esac
 `;
 
-function sandbox({ failingCopy = false, mode = "ok" } = {}) {
+const createOnly = async (path, text, expected) => {
+  assert.equal(expected, null);
+  const fd = openSync(path, "wx", 0o644);
+  closeSync(fd);
+  writeFileSync(path, text);
+  return null;
+};
+
+function sandbox({ failingCopy = false, mode = "ok", runtime = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dv-clip-"));
   const bin = join(root, "bin");
   const store = join(root, "store");
@@ -56,12 +64,20 @@ function sandbox({ failingCopy = false, mode = "ok" } = {}) {
   writeFileSync(join(bin, "wl-paste"), FAKE_WL_PASTE);
   chmodSync(join(bin, "wl-copy"), 0o755);
   chmodSync(join(bin, "wl-paste"), 0o755);
-  const exec = realExec({ PATH: `${bin}:/usr/bin:/bin`, FAKE_CLIP: store, FAKE_PASTE_MODE: mode });
+  const runtimeDir = join(root, "run");
+  mkdirSync(runtimeDir);
+  const real = realExec({ PATH: `${bin}:/usr/bin:/bin`, FAKE_CLIP: store, FAKE_PASTE_MODE: mode, XDG_RUNTIME_DIR: runtime ? runtimeDir : "" });
+  const execLog = [];
+  const exec = (command, args, options) => {
+    execLog.push([command, args]);
+    return real(command, args, options);
+  };
   const calls = [];
   const logs = [];
   const paste = createPaste({
     exec,
     run: (name, args) => calls.push([name, args]),
+    writeFile: createOnly,
     dataDir: join(root, "data"),
     log: (message) => logs.push(message),
     restoreSeconds: 0,
@@ -82,7 +98,9 @@ function sandbox({ failingCopy = false, mode = "ok" } = {}) {
     logs,
     clip,
     seed,
-    stash: join(root, "data", "clipboard"),
+    execLog,
+    runtimeDir,
+    stash: runtime ? join(runtimeDir, "dictate-voice") : join(root, "data", "clipboard"),
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
 }
@@ -322,6 +340,7 @@ test("should log a failed restore without throwing", async () => {
       throw new Error("sh missing");
     },
     run: () => {},
+    writeFile: async () => null,
     dataDir: "/d",
     log: (message) => logs.push(message),
   });
@@ -330,14 +349,71 @@ test("should log a failed restore without throwing", async () => {
 });
 
 test("should bound every clipboard command with a timeout and wait 0.8 seconds before restoring", async () => {
-  const { exec, calls } = scriptedExec([[() => true, {}]]);
-  const paste = createPaste({ exec, run: () => {}, dataDir: "/d" });
+  const { exec, calls } = scriptedExec([[() => true, { stdout: "/run/dv" }]]);
+  const paste = createPaste({ exec, run: () => {}, writeFile: async () => null, dataDir: "/d" });
   await paste.prepare("t");
   await paste.copyText("t");
   await paste.restore();
   await paste.discardStale();
   await paste.commit();
-  assert.deepEqual(calls.map((call) => call.options.timeout), [5000, 5000, 5000, 5000, 5000]);
-  assert.equal(calls[4].args[3], "0.8");
-  assert.equal(calls[2].args[3], "0");
+  assert.deepEqual(calls.map((call) => call.options.timeout), [5000, 5000, 5000, 5000, 5000, 5000, 5000]);
+  assert.equal(calls[6].args[3], "0.8");
+  assert.equal(calls[4].args[3], "0");
+  assert.equal(calls.filter((call) => call.args.includes("/d/clipboard")).length, 1);
+});
+
+test("should keep the stash in the runtime directory when it exists", async () => {
+  const box = sandbox({ runtime: true });
+  try {
+    await box.paste.prepare("ditado");
+    assert.equal(statSync(box.stash).mode & 0o777, 0o700);
+    assert.equal(existsSync(join(box.root, "data", "clipboard")), false);
+    await box.paste.commit();
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should fall back to the data directory without a runtime directory", async () => {
+  const box = sandbox();
+  try {
+    await box.paste.prepare("ditado");
+    assert.equal(statSync(box.stash).mode & 0o777, 0o700);
+    await box.paste.commit();
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should never put the dictated text in a command line and remove its file afterwards", async () => {
+  const box = sandbox({ runtime: true });
+  try {
+    const secret = "texto-secreto-ditado";
+    await box.paste.prepare(secret);
+    assert.equal(JSON.stringify(box.execLog).includes(secret), false);
+    assert.equal(existsSync(join(box.stash, "text")), false);
+    assert.equal(box.clip("data"), secret);
+    await box.paste.commit();
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should replace a stale text file left by a crashed session", async () => {
+  const box = sandbox({ runtime: true });
+  try {
+    mkdirSync(box.stash, { recursive: true });
+    writeFileSync(join(box.stash, "text"), "velho");
+    await box.paste.prepare("novo");
+    assert.equal(box.clip("data"), "novo");
+    await box.paste.commit();
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should fail when the stash directory cannot be created", async () => {
+  const { exec } = scriptedExec([[() => true, { code: 1 }]]);
+  const paste = createPaste({ exec, run: () => {}, writeFile: async () => null, dataDir: "/d" });
+  await assert.rejects(paste.prepare("x"), /stash/);
 });

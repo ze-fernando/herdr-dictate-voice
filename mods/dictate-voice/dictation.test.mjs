@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDictation } from "./dictation.js";
-import { STORE_KEY_COMMAND } from "./config.js";
+import { INSTALL_SECRET_TOOL_COMMAND, STORE_KEY_COMMAND } from "./config.js";
 import { PHASE } from "./view-model.js";
 import { CODES, DictationError } from "./errors.js";
 import { createRecorder } from "./recorder.js";
@@ -160,6 +160,14 @@ test("should copy the key command, confirm it for 1.5 seconds and then close", a
   assert.deepEqual(h.notifications, [PHASE.GROQ_KEY_MISSING, PHASE.COMMAND_COPIED]);
   await h.dictation.press(h.notify);
   assert.equal(h.names().filter((name) => name === "closeOverlay").length, 1);
+});
+
+test("should copy the install command when secret-tool is missing", async () => {
+  const h = harness({ transcriber: { status: async () => "secret_tool_missing" } });
+  await h.dictation.run(h.notify);
+  assert.equal(h.dictation.state().phase, PHASE.SECRET_TOOL_MISSING);
+  await h.dictation.press(h.notify);
+  assert.deepEqual(h.events, [["copyText", INSTALL_SECRET_TOOL_COMMAND], ["sleep", 1500], ["closeOverlay"]]);
 });
 
 test("should not close the confirmation when the view was closed meanwhile", async () => {

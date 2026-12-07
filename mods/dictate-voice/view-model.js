@@ -7,6 +7,7 @@ export const PHASE = Object.freeze({
   DONE: "done",
   ERROR: "error",
   GROQ_KEY_MISSING: "groq_key_missing",
+  SECRET_TOOL_MISSING: "secret_tool_missing",
   MODEL_MISSING: "model_missing",
   COMMAND_COPIED: "command_copied",
 });
@@ -24,6 +25,7 @@ const MESSAGES = Object.freeze({
   [CODES.GROQ_KEY_INVALID]: "Chave da Groq inválida.",
   [CODES.GROQ_RATE_LIMITED]: "Limite da Groq atingido. Tente em instantes.",
   [CODES.GROQ_OFFLINE]: "Sem conexão com a Groq.",
+  [CODES.GROQ_TIMEOUT]: "A Groq demorou para responder. Tente de novo.",
 });
 
 const NOTICES = Object.freeze({
@@ -35,6 +37,14 @@ const NOTICES = Object.freeze({
     tooltip: "Clique para copiar o comando",
     action: "",
   },
+  [PHASE.SECRET_TOOL_MISSING]: {
+    lines: ["secret-tool não encontrado", "Instale com: sudo pacman -S libsecret"],
+    icon: "alert",
+    border: "blocked",
+    interactive: true,
+    tooltip: "Clique para copiar o comando",
+    action: "Clique para copiar o comando.",
+  },
   [PHASE.MODEL_MISSING]: {
     lines: ["Modelo do Whisper não encontrado", "Baixe um modelo e tente de novo."],
     icon: "alert",
@@ -44,7 +54,7 @@ const NOTICES = Object.freeze({
     action: "Clique para fechar.",
   },
   [PHASE.COMMAND_COPIED]: {
-    lines: ["Comando copiado", "Cole no terminal para gravar a chave."],
+    lines: ["Comando copiado", "Cole no terminal e execute."],
     icon: "check",
     border: "border",
     interactive: false,

@@ -7,6 +7,7 @@ export const CODES = Object.freeze({
   GROQ_KEY_INVALID: "groq_key_invalid",
   GROQ_RATE_LIMITED: "groq_rate_limited",
   GROQ_OFFLINE: "groq_offline",
+  GROQ_TIMEOUT: "groq_timeout",
 });
 
 export class DictationError extends Error {

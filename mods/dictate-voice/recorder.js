@@ -73,10 +73,15 @@ export function createRecorder({
     return result.code === 0;
   }
 
+  async function deliver() {
+    if (await signal()) delivered = true;
+    return delivered;
+  }
+
   async function stop() {
     stopRequested = true;
     markStopped();
-    if (!delivered) delivered = await signal();
+    if (!delivered) await deliver();
     return delivered;
   }
 
@@ -87,7 +92,7 @@ export function createRecorder({
     });
     await Promise.race([finished, stopped]);
     while (!done && !delivered) {
-      delivered = await signal();
+      await deliver();
       if (delivered || done) break;
       await Promise.race([finished, sleep(STOP_POLL_MS)]);
     }

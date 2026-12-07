@@ -1,5 +1,6 @@
 export const MOD_NAME = "dictate-voice";
 export const LANGUAGE = "pt";
+export const WHISPER_MISSING = "whisper_missing";
 export const SERVER_PORT = 47493;
 export const MAX_RECORD_SECONDS = 300;
 export const MIN_SPEECH_SECONDS = 0.3;
@@ -20,6 +21,7 @@ export const DETECT_CACHE_MS = 60000;
 export const TRANSCRIBE_SERVER_TIMEOUT_MS = 70000;
 export const TRANSCRIBE_CLI_TIMEOUT_MS = 120000;
 export const STORE_KEY_COMMAND = 'secret-tool store --label="Groq API (dictate-voice)" service dictate-voice provider groq';
+export const INSTALL_SECRET_TOOL_COMMAND = "sudo pacman -S libsecret";
 export const GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
 export const GROQ_MODEL = "whisper-large-v3-turbo";
 export const GROQ_TIMEOUT_SECONDS = 30;

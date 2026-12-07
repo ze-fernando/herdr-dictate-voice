@@ -87,6 +87,7 @@ test("should log and report no key when secret-tool is not installed", async () 
     const logs = [];
     const groq = createGroq({ exec: realExec({ PATH: box.empty }), log: (message) => logs.push(message) });
     assert.equal(await groq.hasKey(), false);
+    assert.equal(groq.secretToolMissing(), true);
     assert.equal(logs.length, 1);
     assert.match(logs[0], /secret-tool/);
   } finally {
@@ -99,6 +100,7 @@ test("should log and report no key when the lookup cannot run", async () => {
   const { exec } = scriptedExec([[isScript(GROQ_KEY_SCRIPT), new Error("spawn failed")]]);
   const groq = createGroq({ exec, log: (message) => logs.push(message) });
   assert.equal(await groq.hasKey(), false);
+  assert.equal(groq.secretToolMissing(), false);
   assert.match(logs[0], /spawn failed/);
 });
 
@@ -181,7 +183,7 @@ const failures = [
   [403, 22, CODES.GROQ_KEY_INVALID],
   [429, 22, CODES.GROQ_RATE_LIMITED],
   [0, 6, CODES.GROQ_OFFLINE],
-  [0, 28, CODES.GROQ_OFFLINE],
+  [0, 28, CODES.GROQ_TIMEOUT],
   [500, 22, CODES.TRANSCRIPTION],
   [400, 22, CODES.TRANSCRIPTION],
 ];

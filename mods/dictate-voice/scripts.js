@@ -103,10 +103,18 @@ pkill -KILL -f "$1" >/dev/null 2>&1
 rm -f "$2" "$2.level" "$2.level.tmp"
 exit 0`;
 
-export const PREPARE_PASTE_SCRIPT = String.raw`umask 077
-d="$2"
+export const STASH_DIR_SCRIPT = String.raw`umask 077
+base="$XDG_RUNTIME_DIR"
+if [ -n "$base" ] && [ -d "$base" ]; then d="$base/dictate-voice"; else d="$1"; fi
 mkdir -p "$d"
 chmod 700 "$d"
+printf %s "$d"`;
+
+export const PREPARE_PASTE_SCRIPT = String.raw`umask 077
+d="$1"
+mkdir -p "$d"
+chmod 700 "$d"
+chmod 600 "$d/text"
 rm -f "$d/clip" "$d/clip.tmp" "$d/clip.type" "$d/clip.empty" "$d/clip.err"
 types=$(timeout 2 wl-paste --list-types 2>"$d/clip.err")
 status=$?
@@ -127,7 +135,10 @@ elif [ "$status" -eq 1 ] && grep -q 'Nothing is copied' "$d/clip.err" 2>/dev/nul
   : >"$d/clip.empty"
 fi
 rm -f "$d/clip.err"
-printf %s "$1" | timeout 2 wl-copy --type text/plain >/dev/null 2>&1`;
+timeout 2 wl-copy --type text/plain <"$d/text" >/dev/null 2>&1
+status=$?
+rm -f "$d/text"
+exit $status`;
 
 export const RESTORE_PASTE_SCRIPT = String.raw`d="$2"
 sleep "$1"

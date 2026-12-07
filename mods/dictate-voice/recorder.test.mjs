@@ -8,6 +8,17 @@ import { ACQUIRE_SESSION_SCRIPT, CLEANUP_SCRIPT, PREPARE_DIR_SCRIPT, RELEASE_SES
 import { realExec, scriptedExec, isCommand, isScript } from "./testing.mjs";
 
 const nap = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const WAIT_LIMIT_MS = 10000;
+const WAIT_STEP_MS = 10;
+
+async function waitFor(condition) {
+  const deadline = Date.now() + WAIT_LIMIT_MS;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "condition not met in time");
+    await nap(WAIT_STEP_MS);
+  }
+}
+
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const RESULT = '{"wav":"/d/dictation-s1.wav","seconds":3.2,"heard":true}\n';
 
@@ -150,6 +161,33 @@ test("should keep signalling until the recorder process shows up", async () => {
   assert.deepEqual(await recording, { seconds: 3.2, heard: true });
   assert.equal(attempts, 4);
   assert.equal(pkillCalls(calls).length, 4);
+});
+
+test("should report the stop as delivered when a concurrent signal found the process", async () => {
+  const python = deferred();
+  const gate = deferred();
+  let attempts = 0;
+  const { recorder } = recorderWith([
+    [isScript(PREPARE_DIR_SCRIPT), {}],
+    [
+      isCommand("pkill"),
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          await gate.promise;
+          return { code: 1 };
+        }
+        gate.resolve();
+        python.resolve({ code: 0, stdout: RESULT, stderr: "" });
+        return { code: 0 };
+      },
+    ],
+    [isCommand("python3"), () => python.promise],
+  ]);
+  const recording = recorder.record();
+  await tick();
+  assert.equal(await recorder.stop(), true);
+  assert.deepEqual(await recording, { seconds: 3.2, heard: true });
 });
 
 test("should stop resending once the recorder finished on its own", async () => {
@@ -307,14 +345,15 @@ test("should stop a real recorder process and remove its files", async () => {
   const root = mkdtempSync(join(tmpdir(), "dv-recorder-"));
   try {
     const box = realRecorder(root);
+    const ready = join(root, "ready");
     fakePython(
       box.bin,
-      `trap 'kill \$!; echo "{\\"wav\\":\\"$2\\",\\"seconds\\":2,\\"heard\\":true}"; exit 0' TERM\nsleep 30 &\nwait`,
+      `trap 'kill \$!; echo "{\\"wav\\":\\"$2\\",\\"seconds\\":2,\\"heard\\":true}"; exit 0' TERM\nsleep 30 &\ntouch ${ready}\nwait`,
     );
     const recorder = box.make();
     assert.equal(await recorder.acquire(), true);
     const pending = recorder.record();
-    await nap(500);
+    await waitFor(() => existsSync(ready));
     assert.equal(statSync(box.data).mode & 0o077, 0);
     assert.equal(await recorder.stop(), true);
     assert.deepEqual(await pending, { seconds: 2, heard: true });
@@ -334,10 +373,11 @@ test("should abort with an empty recording when stopped before the recorder coul
   const root = mkdtempSync(join(tmpdir(), "dv-recorder-"));
   try {
     const box = realRecorder(root);
-    fakePython(box.bin, `sleep 0.4\necho '${RESULT.trim()}'`);
+    const ready = join(root, "ready");
+    fakePython(box.bin, `touch ${ready}\nsleep 30 >/dev/null 2>&1 &\nwait`);
     const recorder = box.make();
     const pending = recorder.record();
-    await nap(150);
+    await waitFor(() => existsSync(ready));
     assert.equal(await recorder.stop(), true);
     assert.deepEqual(await pending, { seconds: 0, heard: false });
   } finally {
@@ -433,10 +473,11 @@ test("should kill a recorder that ignores the polite signal during cleanup", asy
   try {
     const box = realRecorder(root, { settleMs: 200, cleanupTries: 5 });
     const script = join(root, "record.py");
-    fakePython(box.bin, `exec -a x /bin/bash -c 'trap "" TERM; while :; do sleep 0.2; done' ${script} ${join(box.data, "dictation-real.wav")}`);
+    const ready = join(root, "ready");
+    fakePython(box.bin, `exec -a x /bin/bash -c 'trap "" TERM; touch ${ready}; while :; do sleep 0.2; done' ${script} ${join(box.data, "dictation-real.wav")}`);
     const recorder = box.make();
     const pending = recorder.record().catch(() => undefined);
-    await nap(400);
+    await waitFor(() => existsSync(ready));
     await recorder.cleanup();
     await pending;
     const probe = await realExec()("pgrep", ["-f", processPattern(script, recorder.wav)]);

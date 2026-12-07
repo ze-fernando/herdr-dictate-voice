@@ -25,3 +25,13 @@ test("should treat nullish input as empty", () => {
   assert.equal(clean(null), "");
   assert.equal(clean(undefined), "");
 });
+
+test("should strip control, escape and bidi characters", () => {
+  assert.equal(clean("a\u001b[201~\u000fb\u0003\u009bc"), "a[201~bc");
+  assert.equal(clean("x\u007fy\u200bz\u202ew\u2066v"), "xyzwv");
+  assert.equal(clean("linha1\nlinha2\tfim"), "linha1 linha2 fim");
+});
+
+test("should cap the text at 16 KB", () => {
+  assert.equal(clean("a".repeat(20000)).length, 16384);
+});

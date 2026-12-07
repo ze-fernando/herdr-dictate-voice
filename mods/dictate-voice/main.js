@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, nextCommand, notify, props, readTextFile, run, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, nextCommand, notify, props, readTextFile, run, theme, writeTextFile } from "herdr";
 import { createPaste } from "./clipboard.js";
 import { MOD_NAME, SAMPLE_MS } from "./config.js";
 import { createDictation } from "./dictation.js";
@@ -24,7 +24,7 @@ export default class DictateVoice extends View {
     this.dictation = createDictation({
       transcriber: createTranscriber({ groq: createGroq({ exec }), whisper: createWhisper({ exec, dataDir }) }),
       recorder: createRecorder({ exec, readTextFile, sleep, dataDir, scriptPath }),
-      paste: createPaste({ exec, run, dataDir }),
+      paste: createPaste({ exec, run, writeFile: writeTextFile, dataDir }),
       sleep,
       closeOverlay: () => closeOverlay(props().overlay),
       report: (message) => notify({ title: message, level: "error" }),

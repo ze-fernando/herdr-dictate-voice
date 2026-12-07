@@ -95,6 +95,7 @@ test("should describe every error with the red border and its message", () => {
     groq_key_invalid: "Chave da Groq inválida.",
     groq_rate_limited: "Limite da Groq atingido. Tente em instantes.",
     groq_offline: "Sem conexão com a Groq.",
+    groq_timeout: "A Groq demorou para responder. Tente de novo.",
   };
   for (const [code, message] of Object.entries(cases)) {
     const view = describe({ ...base, phase: PHASE.ERROR, error: code });
@@ -121,6 +122,15 @@ test("should describe a missing groq key as a two line notice", () => {
   assert.equal(view.label, "Chave da Groq não configurada. Clique para copiar o comando.");
 });
 
+test("should describe a missing secret-tool as a clickable two line notice", () => {
+  const view = describe({ ...base, phase: PHASE.SECRET_TOOL_MISSING });
+  assert.deepEqual(view.lines, ["secret-tool não encontrado", "Instale com: sudo pacman -S libsecret"]);
+  assert.equal(view.border, "blocked");
+  assert.equal(view.interactive, true);
+  assert.equal(view.tooltip, "Clique para copiar o comando");
+  assert.equal(view.label, "secret-tool não encontrado. Instale com: sudo pacman -S libsecret. Clique para copiar o comando.");
+});
+
 test("should describe a missing model as a two line notice", () => {
   const view = describe({ ...base, phase: PHASE.MODEL_MISSING });
   assert.deepEqual(view.lines, ["Modelo do Whisper não encontrado", "Baixe um modelo e tente de novo."]);
@@ -137,10 +147,10 @@ test("should fall back to the default clock", () => {
 test("should confirm the copied command without being clickable", () => {
   const view = describe({ ...base, phase: PHASE.COMMAND_COPIED });
   assert.equal(view.kind, "notice");
-  assert.deepEqual(view.lines, ["Comando copiado", "Cole no terminal para gravar a chave."]);
+  assert.deepEqual(view.lines, ["Comando copiado", "Cole no terminal e execute."]);
   assert.equal(view.icon, "check");
   assert.equal(view.border, "border");
   assert.equal(view.interactive, false);
   assert.equal(view.tooltip, null);
-  assert.equal(view.label, "Comando copiado. Cole no terminal para gravar a chave.");
+  assert.equal(view.label, "Comando copiado. Cole no terminal e execute.");
 });

@@ -8,6 +8,7 @@ import {
   SERVER_START_TRIES,
   TRANSCRIBE_CLI_TIMEOUT_MS,
   TRANSCRIBE_SERVER_TIMEOUT_MS,
+  WHISPER_MISSING,
 } from "./config.js";
 import { CODES, DictationError, guard } from "./errors.js";
 import { escapeRegex } from "./regex.js";
@@ -70,9 +71,9 @@ export function createWhisper({
       found = await detect();
     } catch (error) {
       log(`dictate-voice: detection failed: ${error.message}`);
-      return "whisper_missing";
+      return WHISPER_MISSING;
     }
-    if (!found.server && !found.cli) return "whisper_missing";
+    if (!found.server && !found.cli) return WHISPER_MISSING;
     return found.model ? "ready" : "model_missing";
   }
 
