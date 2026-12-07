@@ -1,0 +1,8 @@
+{
+  "global": {
+    "alt-shift-v": "mod.open:dictate-voice"
+  },
+  "mod:dictate-voice": {
+    "alt-shift-v": "dictate-voice.stop"
+  }
+}

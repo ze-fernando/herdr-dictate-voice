@@ -1,0 +1,20 @@
+{
+  "place": "none",
+  "title": "Ditado por voz",
+  "overlay": {
+    "kind": "popup",
+    "at": "top",
+    "offset": 10,
+    "width": 380,
+    "height": 64,
+    "frame": "none"
+  },
+  "palette": [
+    {
+      "title": "Ditado: gravar e colar no prompt",
+      "command": "mod.open",
+      "args": { "name": "dictate-voice" },
+      "words": "ditar voz microfone whisper"
+    }
+  ]
+}
