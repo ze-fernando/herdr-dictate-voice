@@ -16,7 +16,7 @@ export function scriptedExec(rules) {
     calls.push({ command, args, options });
     const rule = rules.find(([matches]) => matches(command, args));
     if (!rule) throw new Error(`unexpected exec: ${command} ${args.join(" ")}`);
-    const outcome = typeof rule[1] === "function" ? rule[1](command, args) : rule[1];
+    const outcome = typeof rule[1] === "function" ? await rule[1](command, args) : rule[1];
     if (outcome instanceof Error) throw outcome;
     return { code: 0, stdout: "", stderr: "", ...outcome };
   };
@@ -26,3 +26,4 @@ export function scriptedExec(rules) {
 export const isCommand = (name) => (command) => command === name;
 export const isShell = (needle) => (command, args) => command === "/bin/sh" && args.some((arg) => arg.includes(needle));
 export const detectOutput = ({ server = "", cli = "", model = "" } = {}) => `whisper-server=${server}\nwhisper-cli=${cli}\nmodel=${model}\n`;
+export const isScript = (script) => (command, args) => command === "/bin/sh" && args[1] === script;

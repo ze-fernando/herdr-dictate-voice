@@ -20,9 +20,11 @@ fi
 
 partial="$MODEL.part"
 trap 'rm -f "$partial"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "Baixando ggml-small.bin (cerca de 465 MiB)..."
-curl -fL --retry 3 -o "$partial" "$URL"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fL --retry 3 -o "$partial" "$URL"
 
 if ! verify "$partial"; then
   echo "sha256 diferente do esperado; download descartado." >&2

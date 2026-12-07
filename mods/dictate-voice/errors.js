@@ -3,6 +3,7 @@ export const CODES = Object.freeze({
   NO_SPEECH: "no_speech",
   TRANSCRIPTION: "transcription_failed",
   PASTE: "paste_failed",
+  SESSION_BUSY: "session_busy",
 });
 
 export class DictationError extends Error {

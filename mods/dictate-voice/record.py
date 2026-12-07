@@ -11,19 +11,22 @@ import wave
 RATE = 16000
 CHUNK = RATE // 10
 BYTES = CHUNK * 2
-CALIBRATION_CHUNKS = 5
-FACTOR = 3.2
 MIN_LEVEL = 0.012
-IDLE_SECONDS = 8.0
-LEVEL_SCALE = 0.1
 MAX_SECONDS = 300.0
-SILENCE_OFF = 0.0
 POLL_SECONDS = 0.2
+TERMINATE_SECONDS = 2.0
+PRIVATE_UMASK = 0o077
 
 RECORDERS = [
     ["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", "-"],
     ["arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw"],
 ]
+
+
+class RecorderError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
 class StopFlag:
@@ -38,8 +41,12 @@ class PipeSource:
     def __init__(self, stream, flag):
         self.fd = stream.fileno()
         self.flag = flag
+        self.pending = b""
 
     def read(self, size):
+        if self.pending:
+            data, self.pending = self.pending[:size], self.pending[size:]
+            return data
         while not self.flag.stopped:
             ready, _, _ = select.select([self.fd], [], [], POLL_SECONDS)
             if ready:
@@ -59,19 +66,37 @@ def write_level(path, value):
     temporary = path + ".tmp"
     try:
         with open(temporary, "w") as handle:
-            handle.write("%.3f" % min(1.0, value / LEVEL_SCALE))
+            handle.write("%.5f" % min(1.0, value))
         os.replace(temporary, path)
     except OSError:
         pass
 
 
-def spawn_recorder():
+def stop_process(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=TERMINATE_SECONDS)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    proc.stdout.close()
+
+
+def start_recorder(flag):
+    started = False
     for command in RECORDERS:
         try:
-            return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        except FileNotFoundError:
+            proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
             continue
-    return None
+        started = True
+        source = PipeSource(proc.stdout, flag)
+        first = source.read(BYTES)
+        if first or flag.stopped:
+            source.pending = first
+            return proc, source
+        stop_process(proc)
+    raise RecorderError("no_audio" if started else "recorder_missing")
 
 
 def read_chunk(stream):
@@ -84,12 +109,9 @@ def read_chunk(stream):
     return data
 
 
-def capture(stream, level_path, max_seconds, silence_seconds, flag):
+def capture(stream, level_path, max_seconds, flag):
     frames = []
-    floor_samples = []
-    floor = None
     heard = False
-    last_speech = 0.0
     elapsed = 0.0
     while not flag.stopped and elapsed < max_seconds:
         chunk = read_chunk(stream)
@@ -101,19 +123,6 @@ def capture(stream, level_path, max_seconds, silence_seconds, flag):
         write_level(level_path, level)
         if level > MIN_LEVEL:
             heard = True
-        if silence_seconds == SILENCE_OFF:
-            continue
-        if floor is None:
-            floor_samples.append(level)
-            if len(floor_samples) >= CALIBRATION_CHUNKS:
-                floor = sum(floor_samples) / len(floor_samples)
-            continue
-        if level > FACTOR * floor and level > MIN_LEVEL:
-            last_speech = elapsed
-        if heard and elapsed - last_speech >= silence_seconds:
-            break
-        if not heard and elapsed >= IDLE_SECONDS:
-            break
     return b"".join(frames), heard
 
 
@@ -128,7 +137,6 @@ def write_wav(path, pcm):
 def parse(argv):
     path = None
     max_seconds = MAX_SECONDS
-    silence_seconds = SILENCE_OFF
     use_stdin = False
     index = 0
     while index < len(argv):
@@ -136,20 +144,42 @@ def parse(argv):
         if arg == "--max":
             index += 1
             max_seconds = float(argv[index])
-        elif arg == "--silence-stop":
-            index += 1
-            silence_seconds = float(argv[index])
         elif arg == "--stdin":
             use_stdin = True
         else:
             path = arg
         index += 1
-    return path, max_seconds, silence_seconds, use_stdin
+    return path, max_seconds, use_stdin
 
 
 def fail(out, code, status):
     out.write(json.dumps({"error": code}) + "\n")
     return status
+
+
+def record(argv, stdin, out, flag):
+    path, max_seconds, use_stdin = parse(argv)
+    if not path:
+        return fail(out, "usage", 2)
+    proc = None
+    try:
+        if use_stdin:
+            stream = stdin or PipeSource(sys.stdin.buffer, flag)
+        else:
+            try:
+                proc, stream = start_recorder(flag)
+            except RecorderError as error:
+                return fail(out, error.code, 1)
+        pcm, heard = capture(stream, path + ".level", max_seconds, flag)
+    finally:
+        if proc is not None:
+            stop_process(proc)
+    if not pcm:
+        return fail(out, "no_audio", 1)
+    write_wav(path, pcm)
+    seconds = len(pcm) / 2 / RATE
+    out.write(json.dumps({"wav": path, "seconds": round(seconds, 2), "heard": heard}) + "\n")
+    return 0
 
 
 def main(argv, stdin=None, out=None):
@@ -159,32 +189,13 @@ def main(argv, stdin=None, out=None):
         signal.SIGTERM: signal.signal(signal.SIGTERM, flag.set),
         signal.SIGINT: signal.signal(signal.SIGINT, flag.set),
     }
-    proc = None
     try:
-        path, max_seconds, silence_seconds, use_stdin = parse(argv)
-        if not path:
-            return fail(out, "usage", 2)
-        if use_stdin:
-            stream = stdin or PipeSource(sys.stdin.buffer, flag)
-        else:
-            proc = spawn_recorder()
-            if proc is None:
-                return fail(out, "recorder_missing", 1)
-            stream = PipeSource(proc.stdout, flag)
-        pcm, heard = capture(stream, path + ".level", max_seconds, silence_seconds, flag)
+        return record(argv, stdin, out, flag)
     finally:
-        if proc is not None:
-            proc.terminate()
-            proc.wait()
         for number, handler in previous.items():
             signal.signal(number, handler)
-    if not pcm:
-        return fail(out, "no_audio", 1)
-    write_wav(path, pcm)
-    seconds = len(pcm) / 2 / RATE
-    out.write(json.dumps({"wav": path, "seconds": round(seconds, 2), "heard": heard}) + "\n")
-    return 0
 
 
 if __name__ == "__main__":
+    os.umask(PRIVATE_UMASK)
     sys.exit(main(sys.argv[1:]))

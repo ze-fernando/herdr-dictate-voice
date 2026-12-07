@@ -1,3 +1,4 @@
 gpui-kit.d.ts
 jsconfig.json
 __pycache__/
+node_modules/

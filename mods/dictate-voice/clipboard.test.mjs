@@ -1,36 +1,52 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, existsSync, rmSync, statSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPaste } from "./clipboard.js";
-import { realExec } from "./testing.mjs";
+import { realExec, scriptedExec } from "./testing.mjs";
 
 const FAKE_WL_COPY = `#!/bin/sh
 store="$FAKE_CLIP"
 type="text/plain"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --clear) rm -f "$store/data" "$store/type"; exit 0 ;;
+    --clear) rm -f "$store"/data* "$store/type" "$store/types"; exit 0 ;;
     --type) type="$2"; shift ;;
   esac
   shift
 done
 mkdir -p "$store"
+rm -f "$store"/data_* "$store/types"
 cat > "$store/data"
 printf %s "$type" > "$store/type"
 `;
 
 const FAKE_WL_PASTE = `#!/bin/sh
 store="$FAKE_CLIP"
-[ -f "$store/type" ] || exit 1
+case "$FAKE_PASTE_MODE" in
+  fail) echo "Failed to connect to a Wayland server" >&2; exit 2 ;;
+  hang) exec sleep 10 ;;
+esac
+if [ ! -f "$store/type" ] && [ ! -f "$store/types" ]; then
+  echo "Nothing is copied" >&2
+  exit 1
+fi
 case "$1" in
-  --list-types) cat "$store/type"; echo ;;
-  *) cat "$store/data" ;;
+  --list-types)
+    if [ -f "$store/types" ]; then cat "$store/types"; else cat "$store/type"; echo; fi ;;
+  *)
+    want=""
+    while [ $# -gt 0 ]; do
+      [ "$1" = "--type" ] && want="$2"
+      shift
+    done
+    name=$(printf %s "$want" | tr '/;=' '___')
+    if [ -f "$store/data_$name" ]; then cat "$store/data_$name"; else cat "$store/data"; fi ;;
 esac
 `;
 
-function sandbox({ failingCopy = false } = {}) {
+function sandbox({ failingCopy = false, mode = "ok" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dv-clip-"));
   const bin = join(root, "bin");
   const store = join(root, "store");
@@ -40,7 +56,7 @@ function sandbox({ failingCopy = false } = {}) {
   writeFileSync(join(bin, "wl-paste"), FAKE_WL_PASTE);
   chmodSync(join(bin, "wl-copy"), 0o755);
   chmodSync(join(bin, "wl-paste"), 0o755);
-  const exec = realExec({ PATH: `${bin}:/usr/bin:/bin`, FAKE_CLIP: store });
+  const exec = realExec({ PATH: `${bin}:/usr/bin:/bin`, FAKE_CLIP: store, FAKE_PASTE_MODE: mode });
   const calls = [];
   const logs = [];
   const paste = createPaste({
@@ -51,7 +67,24 @@ function sandbox({ failingCopy = false } = {}) {
     restoreSeconds: 0,
   });
   const clip = (name) => (existsSync(join(store, name)) ? readFileSync(join(store, name), "utf8") : null);
-  return { root, store, paste, calls, logs, clip, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  const seed = (entries) => {
+    const [[firstType, firstData]] = entries;
+    writeFileSync(join(store, "data"), firstData);
+    writeFileSync(join(store, "type"), firstType);
+    writeFileSync(join(store, "types"), entries.map(([type]) => type).join("\n") + "\n");
+    for (const [type, data] of entries) writeFileSync(join(store, `data_${type.replace(/[/;=]/g, "_")}`), data);
+  };
+  return {
+    root,
+    store,
+    paste,
+    calls,
+    logs,
+    clip,
+    seed,
+    stash: join(root, "data", "clipboard"),
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
 }
 
 test("should replace the clipboard with the text and restore the previous text", async () => {
@@ -66,19 +99,61 @@ test("should replace the clipboard with the text and restore the previous text",
     assert.deepEqual(box.calls, [["terminal.paste", {}]]);
     assert.equal(box.clip("data"), "original");
     assert.equal(box.clip("type"), "text/plain;charset=utf-8");
-    assert.equal(existsSync(join(box.root, "data", "clipboard", "clip")), false);
+    assert.equal(existsSync(join(box.stash, "clip")), false);
   } finally {
     box.cleanup();
   }
 });
 
-test("should clear the clipboard afterwards when it was empty", async () => {
+test("should clear the clipboard afterwards when it was really empty", async () => {
   const box = sandbox();
   try {
     await box.paste.prepare("ditado");
     assert.equal(box.clip("data"), "ditado");
     await box.paste.commit();
     assert.equal(box.clip("data"), null);
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should not clear the clipboard when reading it failed", async () => {
+  const box = sandbox({ mode: "fail" });
+  try {
+    writeFileSync(join(box.store, "data"), "original");
+    writeFileSync(join(box.store, "type"), "text/plain");
+    await box.paste.prepare("ditado");
+    assert.equal(existsSync(join(box.stash, "clip")), false);
+    assert.equal(existsSync(join(box.stash, "clip.empty")), false);
+    await box.paste.commit();
+    assert.equal(box.clip("data"), "ditado");
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should give up on a hanging wl-paste after two seconds without clearing anything", async () => {
+  const box = sandbox({ mode: "hang" });
+  try {
+    const started = Date.now();
+    await box.paste.prepare("ditado");
+    assert.ok(Date.now() - started < 4500);
+    await box.paste.commit();
+    assert.equal(box.clip("data"), "ditado");
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should drop a stale stash instead of restoring it when the new read fails", async () => {
+  const box = sandbox({ mode: "fail" });
+  try {
+    mkdirSync(box.stash, { recursive: true });
+    writeFileSync(join(box.stash, "clip"), "velho");
+    writeFileSync(join(box.stash, "clip.type"), "text/plain");
+    await box.paste.prepare("ditado");
+    await box.paste.commit();
+    assert.equal(box.clip("data"), "ditado");
   } finally {
     box.cleanup();
   }
@@ -111,15 +186,121 @@ test("should restore a non-text clipboard with its type", async () => {
   }
 });
 
+const PREFERENCES = [
+  [[["text/html", "<b>x</b>"], ["text/plain;charset=utf-8", "x"], ["text/plain", "x"]], "text/plain;charset=utf-8", "x"],
+  [[["text/html", "<b>x</b>"], ["text/plain", "y"]], "text/plain", "y"],
+  [[["text/html", "<b>x</b>"], ["UTF8_STRING", "z"]], "UTF8_STRING", "z"],
+  [[["text/html", "<b>x</b>"], ["image/png", "PNGDATA"]], "image/png", "PNGDATA"],
+  [[["text/html", "<b>x</b>"], ["image/jpeg", "JPG"]], "image/jpeg", "JPG"],
+  [[["application/x-odd", "odd"], ["text/html", "<b>x</b>"]], "application/x-odd", "odd"],
+];
+
+for (const [entries, type, data] of PREFERENCES) {
+  test(`should keep ${type} when the clipboard offers ${entries.map(([name]) => name).join(", ")}`, async () => {
+    const box = sandbox();
+    try {
+      box.seed(entries);
+      await box.paste.prepare("ditado");
+      await box.paste.commit();
+      assert.equal(box.clip("type"), type);
+      assert.equal(box.clip("data"), data);
+    } finally {
+      box.cleanup();
+    }
+  });
+}
+
+test("should drop the saved copy when the preferred type cannot be read", async () => {
+  const box = sandbox();
+  try {
+    box.seed([["text/plain", "x"]]);
+    rmSync(join(box.store, "data"));
+    rmSync(join(box.store, "data_text_plain"));
+    await box.paste.prepare("ditado");
+    assert.equal(existsSync(join(box.stash, "clip")), false);
+    assert.equal(existsSync(join(box.stash, "clip.tmp")), false);
+  } finally {
+    box.cleanup();
+  }
+});
+
 test("should keep the saved clipboard private", async () => {
   const box = sandbox();
   try {
     writeFileSync(join(box.store, "data"), "segredo");
     writeFileSync(join(box.store, "type"), "text/plain");
     await box.paste.prepare("ditado");
-    const { statSync } = await import("node:fs");
-    assert.equal(statSync(join(box.root, "data", "clipboard", "clip")).mode & 0o077, 0);
+    assert.equal(statSync(join(box.stash, "clip")).mode & 0o077, 0);
+    assert.equal(statSync(box.stash).mode & 0o077, 0);
     await box.paste.commit();
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should restore at once and only once on restore", async () => {
+  const box = sandbox();
+  try {
+    writeFileSync(join(box.store, "data"), "original");
+    writeFileSync(join(box.store, "type"), "text/plain");
+    await box.paste.prepare("ditado");
+    await box.paste.restore();
+    assert.equal(box.clip("data"), "original");
+    await box.paste.prepare("outra");
+    rmSync(join(box.stash, "clip"), { force: true });
+    rmSync(join(box.stash, "clip.type"), { force: true });
+    rmSync(join(box.stash, "clip.empty"), { force: true });
+    await box.paste.restore();
+    assert.equal(box.clip("data"), "outra");
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should do nothing on restore when no clipboard was saved", async () => {
+  const box = sandbox();
+  try {
+    writeFileSync(join(box.store, "data"), "intocado");
+    writeFileSync(join(box.store, "type"), "text/plain");
+    await box.paste.restore();
+    assert.equal(box.clip("data"), "intocado");
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should discard what an earlier session left in the stash", async () => {
+  const box = sandbox();
+  try {
+    mkdirSync(box.stash, { recursive: true });
+    for (const name of ["clip", "clip.type", "clip.empty", "clip.tmp", "clip.err"]) writeFileSync(join(box.stash, name), "x");
+    writeFileSync(join(box.store, "data"), "atual");
+    writeFileSync(join(box.store, "type"), "text/plain");
+    await box.paste.discardStale();
+    assert.deepEqual(readdirSync(box.stash), []);
+    await box.paste.restore();
+    assert.equal(box.clip("data"), "atual");
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should copy a plain text without touching the stash", async () => {
+  const box = sandbox();
+  try {
+    await box.paste.copyText("sudo pacman -S whisper-cpp");
+    assert.equal(box.clip("data"), "sudo pacman -S whisper-cpp");
+    assert.equal(box.clip("type"), "text/plain");
+    assert.equal(existsSync(box.stash), false);
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("should fail to copy when wl-copy fails", async () => {
+  const box = sandbox({ failingCopy: true });
+  try {
+    await assert.rejects(box.paste.copyText("x"), /wl-copy/);
   } finally {
     box.cleanup();
   }
@@ -148,7 +329,15 @@ test("should log a failed restore without throwing", async () => {
   assert.match(logs[0], /restore/);
 });
 
-test("should use the default restore delay and logger", () => {
-  const paste = createPaste({ exec: async () => ({ code: 0, stdout: "", stderr: "" }), run: () => {}, dataDir: "/d" });
-  assert.equal(typeof paste.commit, "function");
+test("should bound every clipboard command with a timeout and wait 0.8 seconds before restoring", async () => {
+  const { exec, calls } = scriptedExec([[() => true, {}]]);
+  const paste = createPaste({ exec, run: () => {}, dataDir: "/d" });
+  await paste.prepare("t");
+  await paste.copyText("t");
+  await paste.restore();
+  await paste.discardStale();
+  await paste.commit();
+  assert.deepEqual(calls.map((call) => call.options.timeout), [5000, 5000, 5000, 5000, 5000]);
+  assert.equal(calls[4].args[3], "0.8");
+  assert.equal(calls[2].args[3], "0");
 });

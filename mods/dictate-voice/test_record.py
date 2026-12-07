@@ -92,15 +92,15 @@ class ManualModeTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out, {"error": "no_audio"})
 
-    def test_level_is_scaled_and_clamped(self):
+    def test_level_is_written_raw_and_clamped(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "x.level")
             record.write_level(path, 0.05)
             with open(path) as handle:
-                self.assertEqual(handle.read(), "0.500")
+                self.assertEqual(handle.read(), "0.05000")
             record.write_level(path, 5.0)
             with open(path) as handle:
-                self.assertEqual(handle.read(), "1.000")
+                self.assertEqual(handle.read(), "1.00000")
 
     def test_level_write_failure_is_ignored(self):
         record.write_level("/nonexistent-dir/x.level", 0.5)
@@ -108,24 +108,6 @@ class ManualModeTest(unittest.TestCase):
     def test_rms_of_empty_chunk_is_zero(self):
         self.assertEqual(record.rms(b""), 0.0)
         self.assertEqual(record.rms(b"\x01"), 0.0)
-
-
-class SilenceStopTest(unittest.TestCase):
-    def test_stops_after_tail_when_enabled(self):
-        code, out, _info, _level = run_inline(silence(1.0) + tone(1.0) + silence(5.0), "--silence-stop", "1.4")
-        self.assertEqual(code, 0)
-        self.assertTrue(out["heard"])
-        self.assertAlmostEqual(out["seconds"], 3.4, delta=0.2)
-
-    def test_gives_up_when_nothing_is_heard(self):
-        _code, out, _info, _level = run_inline(silence(12.0), "--silence-stop", "1.4")
-        self.assertFalse(out["heard"])
-        self.assertAlmostEqual(out["seconds"], 8.0, delta=0.2)
-
-    def test_keeps_recording_while_speech_continues(self):
-        _code, out, _info, _level = run_inline(silence(1.0) + tone(3.0), "--silence-stop", "1.4")
-        self.assertTrue(out["heard"])
-        self.assertAlmostEqual(out["seconds"], 4.0, delta=0.2)
 
 
 class SignalTest(unittest.TestCase):
@@ -236,6 +218,63 @@ class RecorderProcessTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(out, {"error": "no_audio"})
 
+    def test_falls_back_to_arecord_when_pw_record_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pcm = self.pcm_file(tmp, silence(0.6) + tone(0.5))
+            self.fake_bin(tmp, "pw-record", "exit 1")
+            self.fake_bin(tmp, "arecord", "/usr/bin/cat " + pcm)
+            code, out = self.run_script(tmp)
+            self.assertEqual(code, 0)
+            self.assertTrue(out["heard"])
+            self.assertAlmostEqual(out["seconds"], 1.1, delta=0.15)
+
+    def test_reports_no_audio_when_every_recorder_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fake_bin(tmp, "pw-record", "exit 1")
+            self.fake_bin(tmp, "arecord", "exit 2")
+            code, out = self.run_script(tmp)
+            self.assertEqual(code, 1)
+            self.assertEqual(out, {"error": "no_audio"})
+
+    def test_keeps_the_first_bytes_of_the_recorder_that_worked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pcm = self.pcm_file(tmp, tone(0.35))
+            self.fake_bin(tmp, "pw-record", "/usr/bin/cat " + pcm)
+            code, out = self.run_script(tmp)
+            self.assertEqual(code, 0)
+            self.assertAlmostEqual(out["seconds"], 0.35, delta=0.02)
+
+    def test_stop_before_the_first_audio_keeps_the_recorder_and_reports_no_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fake_bin(tmp, "pw-record", "exec /usr/bin/sleep 30")
+            flag = record.StopFlag()
+            flag.set()
+            original = os.environ["PATH"]
+            os.environ["PATH"] = tmp + ":/usr/bin"
+            try:
+                proc, source = record.start_recorder(flag)
+            finally:
+                os.environ["PATH"] = original
+            self.assertEqual(source.read(10), b"")
+            record.stop_process(proc)
+            self.assertIsNotNone(proc.poll())
+
+    def test_kills_a_recorder_that_ignores_terminate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.Popen(
+                ["/usr/bin/sh", "-c", "trap '' TERM; echo ready; while :; do /usr/bin/sleep 0.1; done"],
+                stdout=subprocess.PIPE,
+            )
+            proc.stdout.readline()
+            original = record.TERMINATE_SECONDS
+            record.TERMINATE_SECONDS = 0.3
+            try:
+                record.stop_process(proc)
+            finally:
+                record.TERMINATE_SECONDS = original
+            self.assertEqual(proc.returncode, -signal.SIGKILL)
+            self.assertTrue(proc.stdout.closed)
+
     def test_recorder_process_is_terminated_on_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             pcm = self.pcm_file(tmp, tone(0.5))
@@ -288,6 +327,19 @@ class PipeSourceTest(unittest.TestCase):
         os.close(write_end)
 
 
+class PipeSourcePendingTest(unittest.TestCase):
+    def test_serves_pending_bytes_before_reading_the_pipe(self):
+        read_end, write_end = os.pipe()
+        with os.fdopen(read_end, "rb") as stream:
+            source = record.PipeSource(stream, record.StopFlag())
+            source.pending = b"abcdef"
+            self.assertEqual(source.read(4), b"abcd")
+            self.assertEqual(source.read(4), b"ef")
+            os.write(write_end, b"xy")
+            self.assertEqual(source.read(4), b"xy")
+        os.close(write_end)
+
+
 class ParseTest(unittest.TestCase):
     def test_usage_error(self):
         out = io.StringIO()
@@ -296,19 +348,46 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue()), {"error": "usage"})
 
     def test_parse_reads_all_options(self):
-        path, max_seconds, silence_seconds, use_stdin = record.parse(["a.wav", "--max", "7", "--silence-stop", "2", "--stdin"])
-        self.assertEqual((path, max_seconds, silence_seconds, use_stdin), ("a.wav", 7.0, 2.0, True))
+        path, max_seconds, use_stdin = record.parse(["a.wav", "--max", "7", "--stdin"])
+        self.assertEqual((path, max_seconds, use_stdin), ("a.wav", 7.0, True))
 
     def test_parse_defaults(self):
-        self.assertEqual(record.parse(["a.wav"]), ("a.wav", 300.0, 0.0, False))
+        self.assertEqual(record.parse(["a.wav"]), ("a.wav", 300.0, False))
 
-    def test_spawn_recorder_returns_none_without_binaries(self):
+    def test_start_recorder_reports_missing_binaries(self):
         original = os.environ["PATH"]
         os.environ["PATH"] = "/nonexistent"
         try:
-            self.assertIsNone(record.spawn_recorder())
+            with self.assertRaises(record.RecorderError) as caught:
+                record.start_recorder(record.StopFlag())
+            self.assertEqual(caught.exception.code, "recorder_missing")
         finally:
             os.environ["PATH"] = original
+
+    def test_files_created_by_the_script_are_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = os.path.join(tmp, "p.wav")
+            proc = subprocess.run(
+                [sys.executable, SCRIPT, wav, "--stdin"], input=tone(0.5), capture_output=True, timeout=10
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(os.stat(wav).st_mode & 0o077, 0)
+            self.assertEqual(os.stat(wav + ".level").st_mode & 0o077, 0)
+
+    def test_late_signals_do_not_kill_the_script_while_it_writes_the_wav(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = os.path.join(tmp, "p.wav")
+            proc = subprocess.Popen([sys.executable, SCRIPT, wav, "--stdin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            proc.stdin.write(tone(0.5))
+            proc.stdin.flush()
+            time.sleep(0.5)
+            proc.send_signal(signal.SIGTERM)
+            proc.send_signal(signal.SIGTERM)
+            proc.send_signal(signal.SIGINT)
+            proc.stdin.close()
+            out = json.loads(proc.communicate(timeout=10)[0].decode().strip().splitlines()[-1])
+            self.assertEqual(proc.returncode, 0)
+            self.assertTrue(out["heard"])
 
     def test_cli_entry_point(self):
         proc = subprocess.run([sys.executable, SCRIPT], capture_output=True, timeout=10)

@@ -10,10 +10,19 @@ import {
   TRANSCRIBE_SERVER_TIMEOUT_MS,
 } from "./config.js";
 import { CODES, DictationError, guard } from "./errors.js";
-import { DETECT_SCRIPT, START_SERVER_SCRIPT, WAIT_SERVER_SCRIPT } from "./scripts.js";
+import { escapeRegex } from "./regex.js";
+import { DETECT_SCRIPT, OWN_SERVER_SCRIPT, START_SERVER_SCRIPT, WAIT_SERVER_SCRIPT } from "./scripts.js";
 
 const SERVER_URL = `http://127.0.0.1:${SERVER_PORT}`;
 const SHELL = "/bin/sh";
+
+const WAIT_EXIT_DIED = 2;
+
+const quoteFormPath = (path) => `"${path.replace(/(["\\])/g, "\\$1")}"`;
+
+export function transcriptionPattern(wav) {
+  return `(file=@"?|-f )[${wav[0]}]${escapeRegex(wav.slice(1))}`;
+}
 
 export function parseDetect(output) {
   const values = {};
@@ -38,6 +47,7 @@ export function createWhisper({
 }) {
   const lastUse = `${dataDir}/server.last`;
   let cache = null;
+  let cancelled = false;
 
   async function detect(force = false) {
     if (!force && cache && now() - cache.at < DETECT_CACHE_MS) return cache.found;
@@ -63,6 +73,11 @@ export function createWhisper({
     return result.code === 0 && /^[234]/.test(result.stdout.trim());
   }
 
+  async function ownsServer() {
+    const result = await exec(SHELL, ["-c", OWN_SERVER_SCRIPT, "sh", dataDir, String(SERVER_PORT)]);
+    return result.code === 0;
+  }
+
   async function launchServer(found) {
     await exec(SHELL, [
       "-c",
@@ -78,11 +93,12 @@ export function createWhisper({
     ]);
   }
 
-  async function startServer(found) {
-    await launchServer(found);
-    const ready = await exec(SHELL, ["-c", WAIT_SERVER_SCRIPT, "sh", `${SERVER_URL}/`, String(SERVER_START_TRIES)], {
+  async function waitServer() {
+    const ready = await exec(SHELL, ["-c", WAIT_SERVER_SCRIPT, "sh", `${SERVER_URL}/`, String(SERVER_START_TRIES), dataDir], {
       timeout: SERVER_START_TRIES * 1000,
     });
+    if (ready.code === WAIT_EXIT_DIED) log("dictate-voice: warm up: whisper-server exited before answering");
+    else if (ready.code !== 0) log("dictate-voice: warm up: whisper-server did not answer in time");
     return ready.code === 0;
   }
 
@@ -90,13 +106,18 @@ export function createWhisper({
     try {
       const found = await detect();
       if (!found.server || !found.model) return false;
-      if (await serverUp()) {
+      const own = await ownsServer();
+      const answering = await serverUp();
+      if (answering && !own) {
+        log(`dictate-voice: warm up: port ${SERVER_PORT} is used by another process; using whisper-cli`);
+        return false;
+      }
+      if (own && answering) {
         await exec("touch", [lastUse]);
         return true;
       }
-      const started = await startServer(found);
-      if (!started) log("dictate-voice: warm up: whisper-server did not answer in time");
-      return started;
+      if (!own) await launchServer(found);
+      return await waitServer();
     } catch (error) {
       log(`dictate-voice: warm up failed: ${error.message}`);
       return false;
@@ -114,7 +135,7 @@ export function createWhisper({
         "--fail",
         `${SERVER_URL}/inference`,
         "-F",
-        `file=@${wav}`,
+        `file=@${quoteFormPath(wav)}`,
         "-F",
         "response_format=json",
         "-F",
@@ -145,15 +166,28 @@ export function createWhisper({
     return result.stdout;
   }
 
+  const abort = () => new DictationError(CODES.TRANSCRIPTION, new Error("transcription cancelled"));
+
   async function transcribe(wav) {
+    if (cancelled) throw abort();
     const found = await detect();
-    if (found.server && (await serverUp())) {
+    if (found.server && (await ownsServer()) && (await serverUp())) {
       const text = await viaServer(wav);
       if (text !== null) return text;
+      if (cancelled) throw abort();
     }
     if (!found.cli) throw new DictationError(CODES.TRANSCRIPTION, new Error("no whisper-cli to fall back to"));
     return guard(CODES.TRANSCRIPTION, () => viaCli(found, wav));
   }
 
-  return { detect, status, warmUp, launchServer, transcribe };
+  async function cancel(wav) {
+    cancelled = true;
+    try {
+      await exec("pkill", ["-TERM", "-f", transcriptionPattern(wav)]);
+    } catch (error) {
+      log(`dictate-voice: cancelling transcription failed: ${error.message}`);
+    }
+  }
+
+  return { detect, status, warmUp, launchServer, transcribe, cancel };
 }

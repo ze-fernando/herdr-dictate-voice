@@ -10,6 +10,9 @@ import { createWhisper } from "./whisper.js";
 
 const ASSETS = `mods/${MOD_NAME}`;
 const STOP_COMMAND = "stop";
+const ICON_SIZE = 16;
+
+const sleep = (ms) => exec("sleep", [String(ms / 1000)]);
 
 export default class DictateVoice extends View {
   init(_props, cx) {
@@ -18,9 +21,9 @@ export default class DictateVoice extends View {
     this.live = !checking();
     this.dictation = createDictation({
       whisper: createWhisper({ exec, dataDir }),
-      recorder: createRecorder({ exec, readTextFile, dataDir, scriptPath }),
+      recorder: createRecorder({ exec, readTextFile, sleep, dataDir, scriptPath }),
       paste: createPaste({ exec, run, dataDir }),
-      sleep: (ms) => exec("sleep", [String(ms / 1000)]),
+      sleep,
       closeOverlay: () => closeOverlay(props().overlay),
       report: (message) => notify({ title: message, level: "error" }),
       log: console.log,
@@ -47,8 +50,10 @@ export default class DictateVoice extends View {
   }
 
   icon(view, t) {
-    if (view.spinner) return svg(`${ASSETS}/spinner.svg`).size(16).flex_none().spin(900).text_color(t.accent);
-    return svg(`${ASSETS}/mic.svg`).size(16).flex_none().text_color(t.foreground);
+    if (view.icon === "spinner") return svg(`${ASSETS}/spinner.svg`).size(ICON_SIZE).flex_none().spin(900).text_color(t.accent);
+    if (view.icon === "alert") return svg(`${ASSETS}/alert.svg`).size(ICON_SIZE).flex_none().text_color(t.blocked);
+    if (view.icon === "check") return svg(`${ASSETS}/check.svg`).size(ICON_SIZE).flex_none().text_color(t.accent);
+    return svg(`${ASSETS}/mic.svg`).size(ICON_SIZE).flex_none().text_color(t.foreground);
   }
 
   meter(view, t) {
@@ -63,15 +68,16 @@ export default class DictateVoice extends View {
   recording(view, t) {
     return [
       this.icon(view, t),
-      div().size(8).flex_none().rounded_full().bg(t.ansi1).loop("opacity", { from: 0.4, to: 1, period: 1200 }),
+      div().size(8).flex_none().rounded_full().bg(t.ansi1).loop("opacity", { from: 0.55, to: 1, period: 1200 }),
       div().child(view.title),
       this.meter(view, t),
-      div().min_w(34).text_color(t.muted).child(view.clock),
+      div().min_w(40).text_color(t.muted).child(view.clock),
     ];
   }
 
   notice(view, t) {
     return [
+      this.icon(view, t),
       v_flex()
         .gap(2)
         .child(div().font_medium().text_size(13).text_color(t.foreground).child(view.lines[0]))
@@ -95,7 +101,7 @@ export default class DictateVoice extends View {
     const pill = h_flex()
       .id("dictate-pill")
       .h(view.height)
-      .pl(view.kind === "notice" ? 14 : 10)
+      .pl(10)
       .pr(14)
       .gap(8)
       .items_center()

@@ -1,15 +1,17 @@
-import { ERROR_VISIBLE_MS, MIN_SPEECH_SECONDS, PASTE_DELAY_MS } from "./config.js";
+import { COPIED_VISIBLE_MS, ERROR_VISIBLE_MS, INSTALL_COMMAND, MIN_SPEECH_SECONDS, PASTE_DELAY_MS } from "./config.js";
 import { clean } from "./clean.js";
 import { CODES, DictationError, guard } from "./errors.js";
 import { EMPTY_LEVELS, PHASE, barHeights, formatClock, messageFor, pushLevel } from "./view-model.js";
 
-const CLOSABLE = new Set([PHASE.ERROR, PHASE.WHISPER_MISSING, PHASE.MODEL_MISSING]);
+const CLOSABLE = new Set([PHASE.ERROR, PHASE.MODEL_MISSING]);
 
 const asDictationError = (error) => (error instanceof DictationError ? error : new DictationError(CODES.TRANSCRIPTION, error));
 
 export function createDictation({ whisper, recorder, paste, sleep, closeOverlay, report, log, now }) {
   let state = { phase: PHASE.RECORDING, startedAt: null, clock: "00:00", levels: EMPTY_LEVELS, error: null };
   let cancelled = false;
+  let stopRequested = false;
+  let preparing = null;
 
   const update = (patch, notify) => {
     state = { ...state, ...patch };
@@ -41,6 +43,23 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
     }
   }
 
+  async function start(notify) {
+    if (!(await recorder.acquire())) {
+      await fail(new DictationError(CODES.SESSION_BUSY), notify);
+      return false;
+    }
+    if (cancelled) {
+      await recorder.release();
+      return false;
+    }
+    await paste.discardStale();
+    if (stopRequested) {
+      await fail(new DictationError(CODES.NO_SPEECH), notify);
+      return false;
+    }
+    return true;
+  }
+
   async function run(notify) {
     const status = await whisper.status();
     if (cancelled) return;
@@ -48,16 +67,14 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
       update({ phase: status }, notify);
       return;
     }
-    if (state.phase !== PHASE.RECORDING) {
-      await fail(new DictationError(CODES.NO_SPEECH), notify);
-      return;
-    }
-    update({ startedAt: now() }, notify);
-    const warm = whisper.warmUp();
     try {
+      if (!(await start(notify))) return;
+      update({ startedAt: now() }, notify);
+      const warm = whisper.warmUp();
       const text = await capture(warm, notify);
       if (text === null) return;
-      await guard(CODES.PASTE, () => paste.prepare(text));
+      preparing = guard(CODES.PASTE, () => paste.prepare(text));
+      await preparing;
       if (cancelled) return;
       update({ phase: PHASE.DONE }, notify);
       closeOverlay();
@@ -66,10 +83,27 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
     }
   }
 
+  async function copyInstallCommand(notify) {
+    try {
+      await paste.copyText(INSTALL_COMMAND);
+    } catch (error) {
+      log(`dictate-voice: ${CODES.PASTE}: ${error.message}`);
+      closeOverlay();
+      return;
+    }
+    update({ phase: PHASE.COMMAND_COPIED }, notify);
+    await sleep(COPIED_VISIBLE_MS);
+    if (!cancelled) closeOverlay();
+  }
+
   async function press(notify) {
     if (state.phase === PHASE.RECORDING) {
-      update({ phase: PHASE.TRANSCRIBING }, notify);
-      await recorder.stop();
+      stopRequested = true;
+      if (await recorder.stop()) update({ phase: PHASE.TRANSCRIBING }, notify);
+      return;
+    }
+    if (state.phase === PHASE.WHISPER_MISSING) {
+      await copyInstallCommand(notify);
       return;
     }
     if (CLOSABLE.has(state.phase)) closeOverlay();
@@ -86,6 +120,12 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
     if (changed) notify();
   }
 
+  async function settlePreparation() {
+    if (!preparing) return;
+    await preparing.catch(() => undefined);
+    await paste.restore();
+  }
+
   async function close() {
     if (state.phase === PHASE.DONE) {
       await sleep(PASTE_DELAY_MS);
@@ -94,12 +134,23 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
       } catch (error) {
         log(`dictate-voice: ${CODES.PASTE}: ${error.message}`);
         report(messageFor(CODES.PASTE));
+      } finally {
+        await recorder.release();
       }
       return;
     }
     cancelled = true;
-    if (state.phase === PHASE.RECORDING) await recorder.stop();
-    await recorder.cleanup();
+    try {
+      await recorder.stop();
+      await whisper.cancel(recorder.wav);
+      await settlePreparation();
+    } finally {
+      try {
+        await recorder.cleanup();
+      } finally {
+        await recorder.release();
+      }
+    }
   }
 
   return { state: () => state, run, press, sample, close };

@@ -1,4 +1,4 @@
-import { BAR_COUNT, BAR_MAX, BAR_MIN } from "./config.js";
+import { BAR_COUNT, BAR_MAX, BAR_MIN, INSTALL_COMMAND, METER_MAX_DB, METER_MIN_DB } from "./config.js";
 import { CODES } from "./errors.js";
 
 export const PHASE = Object.freeze({
@@ -8,20 +8,46 @@ export const PHASE = Object.freeze({
   ERROR: "error",
   WHISPER_MISSING: "whisper_missing",
   MODEL_MISSING: "model_missing",
+  COMMAND_COPIED: "command_copied",
 });
 
 export const EMPTY_LEVELS = Object.freeze(Array(BAR_COUNT).fill(0));
+
+const CLOSE_TOOLTIP = "Clique para fechar";
 
 const MESSAGES = Object.freeze({
   [CODES.MICROPHONE]: "Não consegui acessar o microfone.",
   [CODES.NO_SPEECH]: "Não ouvi nada. Tente de novo.",
   [CODES.TRANSCRIPTION]: "Falha ao transcrever. Tente de novo.",
   [CODES.PASTE]: "Não consegui inserir o texto.",
+  [CODES.SESSION_BUSY]: "Já existe um ditado em andamento.",
 });
 
 const NOTICES = Object.freeze({
-  [PHASE.WHISPER_MISSING]: ["Whisper não encontrado", "Instale com: sudo pacman -S whisper-cpp"],
-  [PHASE.MODEL_MISSING]: ["Modelo do Whisper não encontrado", "Baixe um modelo e tente de novo."],
+  [PHASE.WHISPER_MISSING]: {
+    lines: ["Whisper não encontrado", `Instale com: ${INSTALL_COMMAND}`],
+    icon: "alert",
+    border: "blocked",
+    interactive: true,
+    tooltip: "Clique para copiar o comando",
+    action: "Clique para copiar o comando.",
+  },
+  [PHASE.MODEL_MISSING]: {
+    lines: ["Modelo do Whisper não encontrado", "Baixe um modelo e tente de novo."],
+    icon: "alert",
+    border: "blocked",
+    interactive: true,
+    tooltip: CLOSE_TOOLTIP,
+    action: "Clique para fechar.",
+  },
+  [PHASE.COMMAND_COPIED]: {
+    lines: ["Comando copiado", "Cole no terminal para instalar o Whisper."],
+    icon: "check",
+    border: "border",
+    interactive: false,
+    tooltip: null,
+    action: "",
+  },
 });
 
 const PILL = { height: 36, radius: 18 };
@@ -40,11 +66,14 @@ export function pushLevel(levels, level) {
   return [...levels, level].slice(-BAR_COUNT);
 }
 
+export function levelToUnit(level) {
+  if (!Number.isFinite(level) || level <= 0) return 0;
+  const decibels = 20 * Math.log10(Math.min(1, level));
+  return Math.min(1, Math.max(0, (decibels - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)));
+}
+
 export function barHeights(levels) {
-  return levels.map((level) => {
-    const clamped = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
-    return BAR_MIN + Math.round(clamped * (BAR_MAX - BAR_MIN));
-  });
+  return levels.map((level) => BAR_MIN + Math.round(levelToUnit(level) * (BAR_MAX - BAR_MIN)));
 }
 
 function view(overrides) {
@@ -55,7 +84,7 @@ function view(overrides) {
     text: "",
     lines: [],
     bars: [],
-    spinner: false,
+    icon: "mic",
     interactive: false,
     tooltip: null,
     label: "",
@@ -85,27 +114,38 @@ function transcribing() {
     kind: "transcribing",
     title: "Transcrevendo…",
     text: "Transcrevendo…",
-    spinner: true,
+    icon: "spinner",
     label: "Transcrevendo. Aguarde.",
   });
 }
 
 function failure(state) {
   const message = messageFor(state.error);
-  return view({ kind: "error", title: message, text: message, border: "ansi1", interactive: true, label: message });
+  return view({
+    kind: "error",
+    title: message,
+    text: message,
+    border: "ansi1",
+    interactive: true,
+    tooltip: CLOSE_TOOLTIP,
+    label: `${message} Clique para fechar.`,
+  });
 }
 
 function notice(phase) {
-  const lines = NOTICES[phase];
-  const closing = lines[1].endsWith(".") ? lines[1] : `${lines[1]}.`;
+  const spec = NOTICES[phase];
+  const [headline, detail] = spec.lines;
+  const closing = detail.endsWith(".") ? detail : `${detail}.`;
   return view({
     kind: "notice",
-    title: lines[0],
-    text: lines.join(" "),
-    lines: [...lines],
-    border: "blocked",
-    interactive: true,
-    label: `${lines[0]}. ${closing} Clique para fechar.`,
+    title: headline,
+    text: spec.lines.join(" "),
+    lines: [...spec.lines],
+    icon: spec.icon,
+    border: spec.border,
+    interactive: spec.interactive,
+    tooltip: spec.tooltip,
+    label: [`${headline}.`, closing, spec.action].filter(Boolean).join(" "),
     ...NOTICE_PILL,
   });
 }
