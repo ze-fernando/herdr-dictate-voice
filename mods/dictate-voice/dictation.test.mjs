@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDictation } from "./dictation.js";
+import { STORE_KEY_COMMAND } from "./config.js";
 import { PHASE } from "./view-model.js";
 import { CODES, DictationError } from "./errors.js";
 import { createRecorder } from "./recorder.js";
@@ -22,7 +23,7 @@ function harness(overrides = {}) {
   const recording = deferred();
   let clock = 1000;
   const base = {
-    whisper: {
+    transcriber: {
       status: async () => "ready",
       warmUp: async () => true,
       transcribe: async (wav) => {
@@ -75,7 +76,7 @@ function harness(overrides = {}) {
   const deps = {
     ...base,
     ...overrides,
-    whisper: { ...base.whisper, ...overrides.whisper },
+    transcriber: { ...base.transcriber, ...overrides.transcriber },
     paste: { ...base.paste, ...overrides.paste },
   };
   const notifications = [];
@@ -143,27 +144,27 @@ test("should ignore presses while transcribing or done", async () => {
   assert.equal(h.names().filter((name) => name === "closeOverlay").length, 1);
 });
 
-test("should show the missing whisper notice without recording", async () => {
-  const h = harness({ whisper: { status: async () => "whisper_missing" } });
+test("should show the missing groq key notice without recording", async () => {
+  const h = harness({ transcriber: { status: async () => "groq_key_missing" } });
   await h.dictation.run(h.notify);
-  assert.equal(h.dictation.state().phase, PHASE.WHISPER_MISSING);
+  assert.equal(h.dictation.state().phase, PHASE.GROQ_KEY_MISSING);
   assert.deepEqual(h.events, []);
 });
 
-test("should copy the install command, confirm it for 1.5 seconds and then close", async () => {
-  const h = harness({ whisper: { status: async () => "whisper_missing" } });
+test("should copy the key command, confirm it for 1.5 seconds and then close", async () => {
+  const h = harness({ transcriber: { status: async () => "groq_key_missing" } });
   await h.dictation.run(h.notify);
   await h.dictation.press(h.notify);
-  assert.deepEqual(h.events, [["copyText", "sudo pacman -S whisper-cpp"], ["sleep", 1500], ["closeOverlay"]]);
+  assert.deepEqual(h.events, [["copyText", STORE_KEY_COMMAND], ["sleep", 1500], ["closeOverlay"]]);
   assert.equal(h.dictation.state().phase, PHASE.COMMAND_COPIED);
-  assert.deepEqual(h.notifications, [PHASE.WHISPER_MISSING, PHASE.COMMAND_COPIED]);
+  assert.deepEqual(h.notifications, [PHASE.GROQ_KEY_MISSING, PHASE.COMMAND_COPIED]);
   await h.dictation.press(h.notify);
   assert.equal(h.names().filter((name) => name === "closeOverlay").length, 1);
 });
 
 test("should not close the confirmation when the view was closed meanwhile", async () => {
   const h = harness({
-    whisper: { status: async () => "whisper_missing" },
+    transcriber: { status: async () => "groq_key_missing" },
     sleep: async () => {
       await h.dictation.close();
     },
@@ -173,10 +174,10 @@ test("should not close the confirmation when the view was closed meanwhile", asy
   assert.equal(h.names().includes("closeOverlay"), false);
 });
 
-test("should just close when the install command could not be copied", async () => {
+test("should just close when the key command could not be copied", async () => {
   const logs = [];
   const h = harness({
-    whisper: { status: async () => "whisper_missing" },
+    transcriber: { status: async () => "groq_key_missing" },
     log: (message) => logs.push(message),
   });
   h.deps.paste.copyText = async () => {
@@ -184,13 +185,13 @@ test("should just close when the install command could not be copied", async () 
   };
   await h.dictation.run(h.notify);
   await h.dictation.press(h.notify);
-  assert.equal(h.dictation.state().phase, PHASE.WHISPER_MISSING);
+  assert.equal(h.dictation.state().phase, PHASE.GROQ_KEY_MISSING);
   assert.deepEqual(h.events, [["closeOverlay"]]);
   assert.match(logs[0], /paste_failed: wl-copy failed/);
 });
 
 test("should show the missing model notice", async () => {
-  const h = harness({ whisper: { status: async () => "model_missing" } });
+  const h = harness({ transcriber: { status: async () => "model_missing" } });
   await h.dictation.run(h.notify);
   assert.equal(h.dictation.state().phase, PHASE.MODEL_MISSING);
   await h.dictation.press(h.notify);
@@ -221,7 +222,7 @@ test("should report no speech for a recording shorter than 0.3 seconds", async (
 
 test("should report no speech when the transcript is only noise", async () => {
   const h = harness({
-    whisper: { status: async () => "ready", warmUp: async () => true, transcribe: async () => "[BLANK_AUDIO]" },
+    transcriber: { status: async () => "ready", warmUp: async () => true, transcribe: async () => "[BLANK_AUDIO]" },
   });
   await failedSession(h, { seconds: 3, heard: true });
   assert.equal(h.dictation.state().error, CODES.NO_SPEECH);
@@ -236,7 +237,7 @@ test("should report a microphone failure", async () => {
 
 test("should report a transcription failure", async () => {
   const h = harness({
-    whisper: {
+    transcriber: {
       status: async () => "ready",
       warmUp: async () => true,
       transcribe: async () => {
@@ -265,7 +266,7 @@ test("should report a paste failure before closing the overlay", async () => {
 test("should wait for the warm up before transcribing", async () => {
   const warm = deferred();
   const h = harness({
-    whisper: {
+    transcriber: {
       status: async () => "ready",
       warmUp: () => warm.promise,
       transcribe: async () => {
@@ -322,7 +323,7 @@ test("should cancel a recording on close without pasting", async () => {
 test("should drop the result when closed while transcribing", async () => {
   const transcript = deferred();
   const h = harness({
-    whisper: { status: async () => "ready", warmUp: async () => true, transcribe: () => transcript.promise },
+    transcriber: { status: async () => "ready", warmUp: async () => true, transcribe: () => transcript.promise },
   });
   const running = h.dictation.run(h.notify);
   await tick();
@@ -349,7 +350,7 @@ test("should drop the session when closed right after recording ends", async () 
 
 test("should drop the session when closed during detection", async () => {
   const status = deferred();
-  const h = harness({ whisper: { status: () => status.promise } });
+  const h = harness({ transcriber: { status: () => status.promise } });
   const running = h.dictation.run(h.notify);
   await h.dictation.close();
   status.resolve("ready");
@@ -359,7 +360,7 @@ test("should drop the session when closed during detection", async () => {
 
 test("should treat a press during detection as a request to stop", async () => {
   const status = deferred();
-  const h = harness({ whisper: { status: () => status.promise, warmUp: async () => true, cancel: async () => {} } });
+  const h = harness({ transcriber: { status: () => status.promise, warmUp: async () => true, cancel: async () => {} } });
   h.deps.recorder.stop = async () => {
     h.events.push(["stop"]);
     return false;
@@ -433,7 +434,7 @@ test("should discard the stale clipboard stash before recording", async () => {
 test("should cancel the transcription of its own wav when closed while transcribing", async () => {
   const transcript = deferred();
   const h = harness({
-    whisper: {
+    transcriber: {
       status: async () => "ready",
       warmUp: async () => true,
       transcribe: () => transcript.promise,
@@ -682,23 +683,23 @@ function integration({ pkillCodes = [0], pythonResult } = {}) {
     scriptPath: "/m/record.py",
     sessionId: "s1",
   });
-  const whisperEvents = [];
+  const transcriberEvents = [];
   const dictation = createDictation({
-    whisper: {
+    transcriber: {
       status: async () => "ready",
       warmUp: async () => true,
       transcribe: async () => {
-        whisperEvents.push("transcribe");
+        transcriberEvents.push("transcribe");
         return "texto ditado";
       },
       cancel: async () => {
-        whisperEvents.push("cancel");
+        transcriberEvents.push("cancel");
       },
     },
     recorder,
     paste: {
       prepare: async () => {
-        whisperEvents.push("prepare");
+        transcriberEvents.push("prepare");
       },
       restore: async () => {},
       discardStale: async () => {},
@@ -706,13 +707,13 @@ function integration({ pkillCodes = [0], pythonResult } = {}) {
     },
     sleep: async () => {},
     closeOverlay: () => {
-      whisperEvents.push("closeOverlay");
+      transcriberEvents.push("closeOverlay");
     },
     report: () => {},
     log: () => {},
     now: () => 1000,
   });
-  return { dictation, recorder, python, events, calls, whisperEvents, notify: () => {} };
+  return { dictation, recorder, python, events, calls, transcriberEvents, notify: () => {} };
 }
 
 const SPOKEN = { code: 0, stdout: '{"wav":"/d/dictation-s1.wav","seconds":2,"heard":true}\n', stderr: "" };
@@ -725,7 +726,7 @@ test("should finish the dictation when stop arrives before record.py exists and 
   assert.equal(h.dictation.state().phase, PHASE.RECORDING);
   await running;
   assert.equal(h.dictation.state().phase, PHASE.DONE);
-  assert.deepEqual(h.whisperEvents, ["transcribe", "prepare", "closeOverlay"]);
+  assert.deepEqual(h.transcriberEvents, ["transcribe", "prepare", "closeOverlay"]);
   assert.deepEqual(h.events.filter((event) => event.startsWith("pkill")), ["pkill:1", "pkill:1", "pkill:1", "pkill:0"]);
 });
 
@@ -736,7 +737,7 @@ test("should end with no speech when the stop killed record.py before it could a
   await h.dictation.press(h.notify);
   await running;
   assert.equal(h.dictation.state().error, CODES.NO_SPEECH);
-  assert.equal(h.whisperEvents.includes("transcribe"), false);
+  assert.equal(h.transcriberEvents.includes("transcribe"), false);
 });
 
 test("should go straight to transcribing when the stop reaches a running record.py", async () => {
@@ -758,8 +759,8 @@ test("should not leave a recorder behind when closed before record.py exists", a
   const order = h.events;
   assert.ok(order.indexOf("pkill:0") === -1 || order.indexOf("pkill:0") < order.lastIndexOf("cleanup-script"));
   assert.ok(order.includes("cleanup-script"));
-  assert.equal(h.whisperEvents.includes("transcribe"), false);
-  assert.equal(h.whisperEvents.includes("closeOverlay"), false);
+  assert.equal(h.transcriberEvents.includes("transcribe"), false);
+  assert.equal(h.transcriberEvents.includes("closeOverlay"), false);
 });
 
 test("should wait for the signalled recorder to finish before cleaning up on close", async () => {

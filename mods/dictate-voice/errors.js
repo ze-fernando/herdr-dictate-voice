@@ -4,6 +4,9 @@ export const CODES = Object.freeze({
   TRANSCRIPTION: "transcription_failed",
   PASTE: "paste_failed",
   SESSION_BUSY: "session_busy",
+  GROQ_KEY_INVALID: "groq_key_invalid",
+  GROQ_RATE_LIMITED: "groq_rate_limited",
+  GROQ_OFFLINE: "groq_offline",
 });
 
 export class DictationError extends Error {

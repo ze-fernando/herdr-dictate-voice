@@ -1,4 +1,4 @@
-import { COPIED_VISIBLE_MS, ERROR_VISIBLE_MS, INSTALL_COMMAND, MIN_SPEECH_SECONDS, PASTE_DELAY_MS } from "./config.js";
+import { COPIED_VISIBLE_MS, ERROR_VISIBLE_MS, STORE_KEY_COMMAND, MIN_SPEECH_SECONDS, PASTE_DELAY_MS } from "./config.js";
 import { clean } from "./clean.js";
 import { CODES, DictationError, guard } from "./errors.js";
 import { EMPTY_LEVELS, PHASE, barHeights, formatClock, messageFor, pushLevel } from "./view-model.js";
@@ -7,7 +7,7 @@ const CLOSABLE = new Set([PHASE.ERROR, PHASE.MODEL_MISSING]);
 
 const asDictationError = (error) => (error instanceof DictationError ? error : new DictationError(CODES.TRANSCRIPTION, error));
 
-export function createDictation({ whisper, recorder, paste, sleep, closeOverlay, report, log, now }) {
+export function createDictation({ transcriber, recorder, paste, sleep, closeOverlay, report, log, now }) {
   let state = { phase: PHASE.RECORDING, startedAt: null, clock: "00:00", levels: EMPTY_LEVELS, error: null };
   let cancelled = false;
   let stopRequested = false;
@@ -34,7 +34,7 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
       update({ phase: PHASE.TRANSCRIBING }, notify);
       if (!recording.heard || recording.seconds < MIN_SPEECH_SECONDS) throw new DictationError(CODES.NO_SPEECH);
       await warm;
-      const text = clean(await guard(CODES.TRANSCRIPTION, () => whisper.transcribe(recorder.wav)));
+      const text = clean(await guard(CODES.TRANSCRIPTION, () => transcriber.transcribe(recorder.wav)));
       if (cancelled) return null;
       if (!text) throw new DictationError(CODES.NO_SPEECH);
       return text;
@@ -61,7 +61,7 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
   }
 
   async function run(notify) {
-    const status = await whisper.status();
+    const status = await transcriber.status();
     if (cancelled) return;
     if (status !== "ready") {
       update({ phase: status }, notify);
@@ -70,7 +70,7 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
     try {
       if (!(await start(notify))) return;
       update({ startedAt: now() }, notify);
-      const warm = whisper.warmUp();
+      const warm = transcriber.warmUp();
       const text = await capture(warm, notify);
       if (text === null) return;
       preparing = guard(CODES.PASTE, () => paste.prepare(text));
@@ -83,9 +83,9 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
     }
   }
 
-  async function copyInstallCommand(notify) {
+  async function copyStoreKeyCommand(notify) {
     try {
-      await paste.copyText(INSTALL_COMMAND);
+      await paste.copyText(STORE_KEY_COMMAND);
     } catch (error) {
       log(`dictate-voice: ${CODES.PASTE}: ${error.message}`);
       closeOverlay();
@@ -102,8 +102,8 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
       if (await recorder.stop()) update({ phase: PHASE.TRANSCRIBING }, notify);
       return;
     }
-    if (state.phase === PHASE.WHISPER_MISSING) {
-      await copyInstallCommand(notify);
+    if (state.phase === PHASE.GROQ_KEY_MISSING) {
+      await copyStoreKeyCommand(notify);
       return;
     }
     if (CLOSABLE.has(state.phase)) closeOverlay();
@@ -142,7 +142,7 @@ export function createDictation({ whisper, recorder, paste, sleep, closeOverlay,
     cancelled = true;
     try {
       await recorder.stop();
-      await whisper.cancel(recorder.wav);
+      await transcriber.cancel(recorder.wav);
       await settlePreparation();
     } finally {
       try {

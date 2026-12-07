@@ -18,10 +18,18 @@ const SHELL = "/bin/sh";
 
 const WAIT_EXIT_DIED = 2;
 
-const quoteFormPath = (path) => `"${path.replace(/(["\\])/g, "\\$1")}"`;
+export const quoteFormPath = (path) => `"${path.replace(/(["\\])/g, "\\$1")}"`;
 
 export function transcriptionPattern(wav) {
   return `(file=@"?|-f )[${wav[0]}]${escapeRegex(wav.slice(1))}`;
+}
+
+export async function killTranscription(exec, wav, log) {
+  try {
+    await exec("pkill", ["-TERM", "-f", transcriptionPattern(wav)]);
+  } catch (error) {
+    log(`dictate-voice: cancelling transcription failed: ${error.message}`);
+  }
 }
 
 export function parseDetect(output) {
@@ -182,11 +190,7 @@ export function createWhisper({
 
   async function cancel(wav) {
     cancelled = true;
-    try {
-      await exec("pkill", ["-TERM", "-f", transcriptionPattern(wav)]);
-    } catch (error) {
-      log(`dictate-voice: cancelling transcription failed: ${error.message}`);
-    }
+    await killTranscription(exec, wav, log);
   }
 
   return { detect, status, warmUp, launchServer, transcribe, cancel };

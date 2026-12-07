@@ -4,7 +4,9 @@ import { appHome, checking, closeOverlay, exec, nextCommand, notify, props, read
 import { createPaste } from "./clipboard.js";
 import { MOD_NAME, SAMPLE_MS } from "./config.js";
 import { createDictation } from "./dictation.js";
+import { createGroq } from "./groq.js";
 import { createRecorder } from "./recorder.js";
+import { createTranscriber } from "./transcriber.js";
 import { describe } from "./view-model.js";
 import { createWhisper } from "./whisper.js";
 
@@ -20,7 +22,7 @@ export default class DictateVoice extends View {
     const scriptPath = `${appHome()}/${ASSETS}/record.py`;
     this.live = !checking();
     this.dictation = createDictation({
-      whisper: createWhisper({ exec, dataDir }),
+      transcriber: createTranscriber({ groq: createGroq({ exec }), whisper: createWhisper({ exec, dataDir }) }),
       recorder: createRecorder({ exec, readTextFile, sleep, dataDir, scriptPath }),
       paste: createPaste({ exec, run, dataDir }),
       sleep,

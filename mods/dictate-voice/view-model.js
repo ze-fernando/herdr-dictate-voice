@@ -1,4 +1,4 @@
-import { BAR_COUNT, BAR_MAX, BAR_MIN, INSTALL_COMMAND, METER_MAX_DB, METER_MIN_DB } from "./config.js";
+import { BAR_COUNT, BAR_MAX, BAR_MIN, METER_MAX_DB, METER_MIN_DB } from "./config.js";
 import { CODES } from "./errors.js";
 
 export const PHASE = Object.freeze({
@@ -6,7 +6,7 @@ export const PHASE = Object.freeze({
   TRANSCRIBING: "transcribing",
   DONE: "done",
   ERROR: "error",
-  WHISPER_MISSING: "whisper_missing",
+  GROQ_KEY_MISSING: "groq_key_missing",
   MODEL_MISSING: "model_missing",
   COMMAND_COPIED: "command_copied",
 });
@@ -21,16 +21,19 @@ const MESSAGES = Object.freeze({
   [CODES.TRANSCRIPTION]: "Falha ao transcrever. Tente de novo.",
   [CODES.PASTE]: "Não consegui inserir o texto.",
   [CODES.SESSION_BUSY]: "Já existe um ditado em andamento.",
+  [CODES.GROQ_KEY_INVALID]: "Chave da Groq inválida.",
+  [CODES.GROQ_RATE_LIMITED]: "Limite da Groq atingido. Tente em instantes.",
+  [CODES.GROQ_OFFLINE]: "Sem conexão com a Groq.",
 });
 
 const NOTICES = Object.freeze({
-  [PHASE.WHISPER_MISSING]: {
-    lines: ["Whisper não encontrado", `Instale com: ${INSTALL_COMMAND}`],
+  [PHASE.GROQ_KEY_MISSING]: {
+    lines: ["Chave da Groq não configurada", "Clique para copiar o comando"],
     icon: "alert",
     border: "blocked",
     interactive: true,
     tooltip: "Clique para copiar o comando",
-    action: "Clique para copiar o comando.",
+    action: "",
   },
   [PHASE.MODEL_MISSING]: {
     lines: ["Modelo do Whisper não encontrado", "Baixe um modelo e tente de novo."],
@@ -41,7 +44,7 @@ const NOTICES = Object.freeze({
     action: "Clique para fechar.",
   },
   [PHASE.COMMAND_COPIED]: {
-    lines: ["Comando copiado", "Cole no terminal para instalar o Whisper."],
+    lines: ["Comando copiado", "Cole no terminal para gravar a chave."],
     icon: "check",
     border: "border",
     interactive: false,

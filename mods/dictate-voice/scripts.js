@@ -140,3 +140,17 @@ rm -f "$d/clip" "$d/clip.type" "$d/clip.empty"
 exit 0`;
 
 export const COPY_TEXT_SCRIPT = String.raw`printf %s "$1" | timeout 2 wl-copy --type text/plain >/dev/null 2>&1`;
+
+export const GROQ_KEY_SCRIPT = String.raw`command -v secret-tool >/dev/null 2>&1 || exit 3
+secret-tool lookup service dictate-voice provider groq 2>/dev/null | grep -q . || exit 1
+exit 0`;
+
+export const GROQ_TRANSCRIBE_SCRIPT = String.raw`url="$1"; limit="$2"; file="$3"; model="$4"; lang="$5"; prompt="$6"
+{
+  printf 'header = "Authorization: Bearer '
+  secret-tool lookup service dictate-voice provider groq 2>/dev/null | tr -d '\r\n' | sed 's/[\\"]/\\&/g'
+  printf '"\n'
+} | curl -q --config - -s -m "$limit" --proto =https --proto-redir =https --tlsv1.2 --fail-with-body \
+  -w '\n%{http_code}' "$url" \
+  -F "$file" -F response_format=json -F temperature=0 \
+  --form-string "model=$model" --form-string "language=$lang" --form-string "prompt=$prompt" 2>/dev/null`;

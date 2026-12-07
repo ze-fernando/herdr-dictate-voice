@@ -92,6 +92,9 @@ test("should describe every error with the red border and its message", () => {
     transcription_failed: "Falha ao transcrever. Tente de novo.",
     paste_failed: "Não consegui inserir o texto.",
     session_busy: "Já existe um ditado em andamento.",
+    groq_key_invalid: "Chave da Groq inválida.",
+    groq_rate_limited: "Limite da Groq atingido. Tente em instantes.",
+    groq_offline: "Sem conexão com a Groq.",
   };
   for (const [code, message] of Object.entries(cases)) {
     const view = describe({ ...base, phase: PHASE.ERROR, error: code });
@@ -105,17 +108,17 @@ test("should describe every error with the red border and its message", () => {
   }
 });
 
-test("should describe a missing whisper as a two line notice", () => {
-  const view = describe({ ...base, phase: PHASE.WHISPER_MISSING });
+test("should describe a missing groq key as a two line notice", () => {
+  const view = describe({ ...base, phase: PHASE.GROQ_KEY_MISSING });
   assert.equal(view.kind, "notice");
-  assert.deepEqual(view.lines, ["Whisper não encontrado", "Instale com: sudo pacman -S whisper-cpp"]);
+  assert.deepEqual(view.lines, ["Chave da Groq não configurada", "Clique para copiar o comando"]);
   assert.equal(view.border, "blocked");
   assert.equal(view.height, 56);
   assert.equal(view.radius, 14);
   assert.equal(view.interactive, true);
   assert.equal(view.icon, "alert");
   assert.equal(view.tooltip, "Clique para copiar o comando");
-  assert.equal(view.label, "Whisper não encontrado. Instale com: sudo pacman -S whisper-cpp. Clique para copiar o comando.");
+  assert.equal(view.label, "Chave da Groq não configurada. Clique para copiar o comando.");
 });
 
 test("should describe a missing model as a two line notice", () => {
@@ -134,10 +137,10 @@ test("should fall back to the default clock", () => {
 test("should confirm the copied command without being clickable", () => {
   const view = describe({ ...base, phase: PHASE.COMMAND_COPIED });
   assert.equal(view.kind, "notice");
-  assert.deepEqual(view.lines, ["Comando copiado", "Cole no terminal para instalar o Whisper."]);
+  assert.deepEqual(view.lines, ["Comando copiado", "Cole no terminal para gravar a chave."]);
   assert.equal(view.icon, "check");
   assert.equal(view.border, "border");
   assert.equal(view.interactive, false);
   assert.equal(view.tooltip, null);
-  assert.equal(view.label, "Comando copiado. Cole no terminal para instalar o Whisper.");
+  assert.equal(view.label, "Comando copiado. Cole no terminal para gravar a chave.");
 });

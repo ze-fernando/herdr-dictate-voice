@@ -1,6 +1,6 @@
 # Ditado por voz para o Herdr
 
-Mod do Herdr App que grava a sua voz, transcreve com o Whisper local e cola o texto no terminal focado, sem Enter.
+Mod do Herdr App que grava a sua voz, transcreve pela API da Groq e cola o texto no terminal focado, sem Enter.
 
 ![Ditado por voz](preview.png)
 
@@ -8,8 +8,9 @@ Mod do Herdr App que grava a sua voz, transcreve com o Whisper local e cola o te
 
 - Linux com PipeWire (`pw-record`; `arecord` como alternativa)
 - Wayland com `wl-clipboard` (`wl-copy` e `wl-paste`)
-- `whisper-cpp` (`whisper-server` e `whisper-cli`): `sudo pacman -S whisper-cpp`
-- `python3`, `curl`
+- `python3`, `curl`, `secret-tool` (libsecret)
+- Chave da API da Groq guardada no chaveiro (veja Chave da Groq)
+- Opcional: `whisper-cpp` (`whisper-server` e `whisper-cli`) como alternativa local quando não há chave
 - Herdr App
 
 ## Instalação
@@ -24,9 +25,21 @@ tar -C mods -cf - --exclude=__pycache__ --exclude='*.test.mjs' --exclude=test_re
 
 A cópia exclui `__pycache__` e os arquivos de teste; o Herdr gera `gpui-kit.d.ts` e `jsconfig.json` na pasta do mod, e eles não vêm do repositório. Para atualizar, repita o `tar`: ele sobrescreve os arquivos do mod e não apaga os gerados.
 
-O `setup.sh` baixa o modelo `ggml-small.bin` para `~/.config/herdr-app/data/dictate-voice/models/` e confere o sha256.
+O `setup.sh` baixa o modelo `ggml-small.bin` para `~/.config/herdr-app/data/dictate-voice/models/` e confere o sha256. Só é preciso se for usar o Whisper local.
 
 Mescle o `keys.json` do repositório no seu `~/.config/herdr-app/keys.json`: `alt-shift-v` em `global` abre o ditado e, na seção `mod:dictate-voice`, para a gravação.
+
+## Chave da Groq
+
+```sh
+secret-tool store --label="Groq API (dictate-voice)" service dictate-voice provider groq
+```
+
+O comando pede a chave sem exibi-la. O mod lê a chave com `secret-tool lookup service dictate-voice provider groq` a cada ditado e a entrega ao `curl` por stdin: ela não vai para arquivo, log, argumentos de processo nem saída.
+
+## Privacidade
+
+Com a chave configurada, o áudio de cada ditado é enviado à Groq (`https://api.groq.com/openai/v1/audio/transcriptions`, modelo `whisper-large-v3-turbo`, idioma `pt`) e o arquivo local é apagado ao final. Sem chave, o mod usa o Whisper local se ele estiver instalado e nada sai da máquina.
 
 ## Uso
 
@@ -36,9 +49,11 @@ Mescle o `keys.json` do repositório no seu `~/.config/herdr-app/keys.json`: `al
 
 A gravação para sozinha em 5 minutos. Só existe um ditado por vez; abrir outro mostra "Já existe um ditado em andamento.".
 
-Sem o Whisper instalado, clicar no aviso copia `sudo pacman -S whisper-cpp` para o clipboard.
+Sem chave e sem Whisper local, o aviso "Chave da Groq não configurada" aparece; clicar nele copia o comando `secret-tool store` para o clipboard e mostra "Comando copiado". Erros da Groq: "Chave da Groq inválida." (401/403), "Limite da Groq atingido. Tente em instantes." (429) e "Sem conexão com a Groq.".
 
-### Whisper server
+### Whisper local (opcional)
+
+Usado apenas quando não há chave da Groq.
 
 - O `whisper-server` sobe na primeira gravação, na porta 47493, e fica carregado em memória (a RAM do modelo só é liberada quando ele desliga).
 - Ele desliga após 10 minutos sem uso (a checagem roda a cada 30 s, então o desligamento ocorre entre 10:00 e 10:30).
